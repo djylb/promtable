@@ -33,9 +33,6 @@ linters:
   settings:
     govet:
       enable-all: true
-      disable:
-        # Field layout is checked separately for unexported types only.
-        - fieldalignment
     exhaustive:
       default-signifies-exhaustive: true
     nolintlint:
@@ -43,6 +40,10 @@ linters:
       require-specific: true
   exclusions:
     rules:
+      # Keep layout diagnostics that identify a smaller struct size.
+      - linters:
+          - govet
+        text: 'fieldalignment: .* has (?:[0-9]+ pointer bytes|[0-9]+ leading bytes of pointer data) but optimal'
       # These tests bound the amount of deliberate concurrent work.
       - path: _test\.go
         linters:
