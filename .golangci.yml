@@ -1,0 +1,54 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # Follow gofmt and ordinary Go naming and error-handling idioms.
+    - wsl
+    - wsl_v5
+    - nlreturn
+    - varnamelen
+    - noinlineerr
+    - embeddedstructfieldcheck
+    - lll
+    # Zero values are useful and callers only set the fields they need.
+    - exhaustruct
+    - exhaustruct_v5
+    # Validation and encoding are easiest to follow in operation order.
+    - cyclop
+    - gocognit
+    - gocyclo
+    - nestif
+    - funlen
+    - maintidx
+    - funcorder
+    # This single package imports only the standard library.
+    - depguard
+    - gomodguard
+    # Error sentinels and shared immutable encoders are package-wide.
+    - gochecknoglobals
+    - mnd
+    # Public methods preserve callback and writer errors.
+    - wrapcheck
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        # Field layout is checked separately for unexported types only.
+        - fieldalignment
+    exhaustive:
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      # These tests bound the amount of deliberate concurrent work.
+      - path: _test\.go
+        linters:
+          - paralleltest
+          - tparallel
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
