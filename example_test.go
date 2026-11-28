@@ -1,6 +1,7 @@
 package promtable_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -81,7 +82,7 @@ func ExampleRegistry_ServeHTTP() {
 	mux.Handle("GET /metrics", r)
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	mux.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
 	fmt.Println(rec.Code)
 	fmt.Print(rec.Body.String())
 	// Output:
