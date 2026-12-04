@@ -1,7 +1,8 @@
 package promtable
 
 // Counter is a reusable handle for a stored counter. Copies share a series
-// and can update it concurrently. A zero or deleted handle discards updates.
+// and can update it concurrently. A zero handle or a handle to a deleted
+// series discards updates; one to a retired series counts them as dropped.
 type Counter struct{ s *series }
 
 // Counter finds or creates a stored counter series. Labels follow definition order.
@@ -26,7 +27,7 @@ func (c Counter) Add(n uint64) {
 	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	if !c.s.deleted {
+	if c.s.live() {
 		c.s.counter += n
 	}
 }
@@ -34,8 +35,15 @@ func (c Counter) Add(n uint64) {
 // Inc adds one.
 func (c Counter) Inc() { c.Add(1) }
 
+// Stale reports whether the handle should be looked up again: it is the
+// shared overflow series, or its series was retired or deleted. A zero handle
+// is stale. A caller that caches handles looks a stale one up again, so a
+// larger budget can admit the real series and a retired one is replaced.
+func (c Counter) Stale() bool { return c.s == nil || c.s.stale.Load() }
+
 // Gauge is a reusable handle for a stored gauge. Copies share a series and
-// can update it concurrently. A zero or deleted handle discards updates.
+// can update it concurrently. A zero handle or a handle to a deleted
+// series discards updates; one to a retired series counts them as dropped.
 type Gauge struct{ s *series }
 
 // Gauge finds or creates a stored gauge series. Labels follow definition order.
@@ -53,6 +61,9 @@ func (r *Registry) MustGauge(name string, labels ...string) Gauge {
 	return g
 }
 
+// Stale is like Counter.Stale.
+func (g Gauge) Stale() bool { return g.s == nil || g.s.stale.Load() }
+
 // Set replaces the gauge value with v.
 func (g Gauge) Set(v float64) {
 	if g.s == nil {
@@ -60,7 +71,7 @@ func (g Gauge) Set(v float64) {
 	}
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
-	if !g.s.deleted {
+	if g.s.live() {
 		g.s.gauge = v
 	}
 }
@@ -72,7 +83,7 @@ func (g Gauge) Add(v float64) {
 	}
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
-	if !g.s.deleted {
+	if g.s.live() {
 		g.s.gauge += v
 	}
 }

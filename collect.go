@@ -7,8 +7,8 @@ import (
 
 // Emit reports a gauge or a cumulative counter sample, with labels in
 // definition order. Invalid values and duplicates of series already in the
-// scrape fail collection. A valid new sample beyond the series limit is
-// dropped and Emit returns nil.
+// scrape fail collection. A valid new sample beyond its family's budget is
+// omitted, counted as dropped, and Emit returns nil.
 type Emit func(name string, v float64, labels ...string) error
 
 // Collector reports samples at scrape time. Call emit serially, during the
@@ -29,22 +29,26 @@ func (r *Registry) Collect(c Collector) error {
 }
 
 type sample struct {
-	stored *series
-	labels []string
-	value  float64
+	stored  *series
+	labels  []string
+	value   float64
+	count   uint64 // the value of a disposition counter, when counted
+	counted bool
 }
 
 type scrapedFamily struct {
-	family   *family
-	seen     map[string]struct{}
-	samples  []sample
-	overflow bool
+	family  *family
+	seen    map[string]struct{}
+	samples []sample
+	limit   int64  // labeled series the budget keeps
+	used    int64  // stored labeled series and accepted samples counted against it
+	omitted uint64 // samples the budget omitted in this scrape
+	budget  bool
 }
 
 // scrape snapshots definitions and series membership, then runs collectors.
-func (r *Registry) scrape() ([]scrapedFamily, uint64, error) {
+func (r *Registry) scrape() ([]scrapedFamily, error) {
 	r.mu.Lock()
-	limit, held := r.seriesLimit(), r.held
 	collectors := slices.Clone(r.collectors)
 	families := make([]scrapedFamily, 0, len(r.families))
 	for _, f := range r.families {
@@ -52,26 +56,53 @@ func (r *Registry) scrape() ([]scrapedFamily, uint64, error) {
 		for _, s := range f.series {
 			ss = append(ss, sample{stored: s, labels: s.labels})
 		}
-		families = append(families, scrapedFamily{family: f, samples: ss, overflow: f == r.overflowFamily})
+		sf := scrapedFamily{family: f, samples: ss, limit: f.budget - 1, used: int64(len(ss)), budget: f.budget > 0}
+		if f.budget > 0 && f.series[labelKey(slices.Repeat([]string{Other}, len(f.def.Labels)))] != nil {
+			sf.used-- // the overflow series is the budget's own slot
+		}
+		families = append(families, sf)
 	}
 	r.mu.Unlock()
 
 	if len(collectors) > 0 {
-		dropped, err := collectSamples(collectors, families, limit, held)
-		if err != nil {
-			return nil, 0, err
+		if err := collectSamples(collectors, families); err != nil {
+			return nil, err
 		}
-		r.overflow.Add(dropped)
+		for i := range families {
+			families[i].family.dropped.Add(families[i].omitted)
+		}
 	}
-	return families, r.overflow.Load(), nil
+	r.addDispositions(families)
+	return families, nil
 }
 
-func collectSamples(collectors []Collector, families []scrapedFamily, limit, used int64) (uint64, error) {
+// addDispositions fills the disposition counters with one sample per
+// budgeted family, after collectors have run.
+func (r *Registry) addDispositions(families []scrapedFamily) {
+	for i := range families {
+		f := &families[i]
+		var total func(*family) uint64
+		switch f.family {
+		case r.aggregated:
+			total = func(f *family) uint64 { return f.aggregated.Load() }
+		case r.dropped:
+			total = func(f *family) uint64 { return f.dropped.Load() }
+		default:
+			continue
+		}
+		for _, b := range families {
+			if b.family.def.Budget > 0 {
+				f.samples = append(f.samples, sample{labels: []string{b.family.def.Name}, count: total(b.family), counted: true})
+			}
+		}
+	}
+}
+
+func collectSamples(collectors []Collector, families []scrapedFamily) error {
 	names := make(map[string]int, len(families))
 	for i := range families {
 		names[families[i].family.def.Name] = i
 	}
-	var dropped uint64
 	var emitErr error
 	emit := func(name string, v float64, labels ...string) error {
 		if emitErr != nil {
@@ -82,31 +113,32 @@ func collectSamples(collectors []Collector, families []scrapedFamily, limit, use
 			emitErr = fmt.Errorf("%w: %q", ErrUnknownMetric, name)
 			return emitErr
 		}
-		if families[i].overflow {
-			emitErr = fmt.Errorf("%w: %q is the overflow counter", ErrWrongKind, name)
+		f := &families[i]
+		if f.family.reserved {
+			emitErr = fmt.Errorf("%w: %q is a disposition counter", ErrWrongKind, name)
 			return emitErr
 		}
-		accepted, err := families[i].emit(v, labels, limit <= 0 || used < limit)
+		accepted, err := f.emit(v, labels, !f.budget || f.used < f.limit)
 		switch {
 		case err != nil:
 			emitErr = err
 		case accepted:
-			used++
+			f.used++
 		default:
-			dropped++
+			f.omitted++
 		}
 		return emitErr
 	}
 	for _, collect := range collectors {
 		err := collect(emit)
 		if emitErr != nil {
-			return 0, emitErr
+			return emitErr
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 	}
-	return dropped, nil
+	return nil
 }
 
 func (f *scrapedFamily) emit(v float64, labels []string, admit bool) (bool, error) {

@@ -21,26 +21,26 @@ var (
 // collector error before writing anything, or the writer's error. It does
 // not close w.
 func (r *Registry) WriteText(w io.Writer) error {
-	families, overflow, err := r.scrape()
+	families, err := r.scrape()
 	if err != nil {
 		return err
 	}
-	return writeText(w, families, overflow)
+	return writeText(w, families)
 }
 
 // ServeHTTP serves the same exposition as WriteText. A collection error
 // yields 500. Mount the registry at a path and method of your choice.
 func (r *Registry) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
-	families, overflow, err := r.scrape()
+	families, err := r.scrape()
 	if err != nil {
 		http.Error(w, "metrics collection failed", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	_ = writeText(w, families, overflow) // A failed response write cannot be retried.
+	_ = writeText(w, families) // A failed response write cannot be retried.
 }
 
-func writeText(w io.Writer, families []scrapedFamily, overflow uint64) error {
+func writeText(w io.Writer, families []scrapedFamily) error {
 	bw := bufio.NewWriter(w)
 	for _, f := range families {
 		d := f.family.def
@@ -48,10 +48,6 @@ func writeText(w io.Writer, families []scrapedFamily, overflow uint64) error {
 			_, _ = bw.WriteString("# HELP " + d.Name + " " + helpEscaper.Replace(d.Help) + "\n")
 		}
 		_, _ = bw.WriteString("# TYPE " + d.Name + " " + d.Kind.String() + "\n")
-		if f.overflow {
-			writeSample(bw, d.Name, nil, nil, "", strconv.FormatUint(overflow, 10))
-			continue
-		}
 		slices.SortFunc(f.samples, func(a, b sample) int { return slices.Compare(a.labels, b.labels) })
 		for _, s := range f.samples {
 			writeSeries(bw, d, s)
@@ -62,6 +58,8 @@ func writeText(w io.Writer, families []scrapedFamily, overflow uint64) error {
 
 func writeSeries(w *bufio.Writer, d Def, s sample) {
 	switch {
+	case s.counted:
+		writeSample(w, d.Name, d.Labels, s.labels, "", strconv.FormatUint(s.count, 10))
 	case s.stored == nil:
 		writeSample(w, d.Name, d.Labels, s.labels, "", formatFloat(s.value))
 	case d.Kind == KindHistogram:

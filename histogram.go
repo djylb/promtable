@@ -13,8 +13,8 @@ type distribution struct {
 }
 
 // Histogram is a reusable handle for a stored histogram. Copies share a
-// series and can update it concurrently. A zero or deleted handle discards
-// updates.
+// series and can update it concurrently. A zero handle or a handle to a deleted
+// series discards updates; one to a retired series counts them as dropped.
 type Histogram struct{ s *series }
 
 // Histogram finds or creates a stored histogram series. Labels follow definition order.
@@ -32,15 +32,18 @@ func (r *Registry) MustHistogram(name string, labels ...string) Histogram {
 	return h
 }
 
+// Stale is like Counter.Stale.
+func (h Histogram) Stale() bool { return h.s == nil || h.s.stale.Load() }
+
 // Observe records a finite value. Non-finite values on an active series
-// are discarded and counted in Registry.Dropped.
+// are discarded and counted in Registry.HistogramDropped.
 func (h Histogram) Observe(v float64) {
 	if h.s == nil {
 		return
 	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	if h.s.deleted {
+	if !h.s.live() {
 		return
 	}
 	d := h.s.histogram

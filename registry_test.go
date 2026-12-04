@@ -40,17 +40,17 @@ func TestRegistration(t *testing.T) {
 	checkError(t, r.Register(promtable.Def{Name: "latency_count", Kind: promtable.KindCounter}), nil)
 	checkError(t, r.Register(promtable.Def{Name: "latency", Kind: promtable.KindHistogram}), promtable.ErrDuplicateMetric)
 	checkError(t, r.Register(candidate), nil)
-	checkError(t, r.RegisterOverflowCounter(rejections, ""), nil)
-	checkError(t, r.RegisterOverflowCounter("extra", ""), promtable.ErrDuplicateMetric)
-	if got := r.Definitions(); len(got) != 3 || got[1].Name != candidate.Name || got[2].Name != rejections {
+	dispositions(t, &r)
+	checkError(t, r.RegisterDispositionCounters("x", "", "y", ""), promtable.ErrDuplicateMetric)
+	checkError(t, r.Register(promtable.Def{Name: "z", Kind: promtable.KindCounter, Budget: 1}), promtable.ErrInvalidBudget)
+	if got := r.Definitions(); len(got) != 4 || got[1].Name != candidate.Name || got[2].Name != aggregated || got[3].Name != dropped || got[3].Labels[0] != "family" {
 		t.Errorf("definitions: %+v", got)
 	}
 }
 
 func TestDefinitionsAndMarkdown(t *testing.T) {
 	d := promtable.Def{Name: duration, Help: "Time | elapsed\nin seconds.", Kind: promtable.KindHistogram, Labels: []string{"route"}, Buckets: []float64{1}}
-	r := newRegistry(t, 0, d)
-	checkError(t, r.RegisterOverflowCounter(rejections, "Overflow."), nil)
+	r := newRegistry(t, d)
 	d.Labels[0] = "mutated"
 	d.Buckets[0] = 5
 	defs := r.Definitions()
@@ -64,18 +64,18 @@ func TestDefinitionsAndMarkdown(t *testing.T) {
 
 	const want = "| Name | Type | Labels | Meaning |\n|---|---|---|---|\n" +
 		"| `request_duration_seconds` (`_bucket`, `_sum`, `_count`) | histogram | route | Time &#124; elapsed<br>in seconds. |\n" +
-		"| `series_overflow_total` | counter |  | Overflow. |\n"
+		""
 	if got := r.Markdown(); got != want {
 		t.Errorf("Markdown:\n%s\nwant:\n%s", got, want)
 	}
 }
 
 func TestStoredValidation(t *testing.T) {
-	r := newRegistry(t, 0,
+	r := newRegistry(t,
 		promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{"a", "b"}},
 		promtable.Def{Name: duration, Kind: promtable.KindHistogram},
 	)
-	checkError(t, r.RegisterOverflowCounter(rejections, ""), nil)
+	dispositions(t, r)
 	checkError(t, r.Collect(nil), promtable.ErrInvalidCollector)
 	_, err := r.Counter("missing")
 	checkError(t, err, promtable.ErrUnknownMetric)
@@ -83,7 +83,7 @@ func TestStoredValidation(t *testing.T) {
 	checkError(t, err, promtable.ErrUnknownMetric)
 	_, err = r.Counter(duration)
 	checkError(t, err, promtable.ErrWrongKind)
-	_, err = r.Counter(rejections)
+	_, err = r.Counter(aggregated)
 	checkError(t, err, promtable.ErrWrongKind)
 	_, err = r.Histogram(requests)
 	checkError(t, err, promtable.ErrWrongKind)
@@ -99,8 +99,8 @@ func TestStoredValidation(t *testing.T) {
 	h.Observe(math.Inf(-1))
 	h.Observe(math.Inf(1))
 	h.Observe(-1)
-	if r.Dropped() != 3 || r.Overflow() != 0 {
-		t.Errorf("dropped=%d overflow=%d", r.Dropped(), r.Overflow())
+	if r.HistogramDropped() != 3 {
+		t.Errorf("dropped=%d", r.HistogramDropped())
 	}
 	got := text(t, r)
 	for _, want := range []string{`requests_total{a="",b="_other"} 1`, `request_duration_seconds_bucket{le="+Inf"} 1`, "request_duration_seconds_sum -1"} {
@@ -128,14 +128,14 @@ func TestNilRegistry(t *testing.T) {
 		func() { _, _ = r.Gauge(remaining) },
 		func() { _, _ = r.Histogram(duration) },
 		func() { _ = r.Collect(nil) },
-		func() { r.SetMax(1) },
+		func() { _ = r.SetBudgets(nil) },
 	} {
 		checkPanic(t, f, nil)
 	}
 }
 
 func TestMustLookups(t *testing.T) {
-	r := newRegistry(t, 0,
+	r := newRegistry(t,
 		promtable.Def{Name: requests, Kind: promtable.KindCounter},
 		promtable.Def{Name: remaining, Kind: promtable.KindGauge, Labels: []string{leaseLabel}},
 		promtable.Def{Name: duration, Kind: promtable.KindHistogram},
@@ -182,33 +182,14 @@ func checkPanic(t *testing.T, f func(), want error) {
 	f()
 }
 
-func TestDefaultAndUnlimitedLimits(t *testing.T) {
-	def := promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{resultLabel}}
-	var zero promtable.Registry
-	checkError(t, zero.Register(def), nil)
-	for _, r := range []*promtable.Registry{&zero, newRegistry(t, 0, def)} {
-		for i := range 10_000 {
-			r.MustCounter(requests, strconv.Itoa(i))
-		}
-		if got := r.Overflow(); got != 0 {
-			t.Fatalf("overflow at default limit = %d", got)
-		}
-		r.MustCounter(requests, "one-over")
-		if got := r.Overflow(); got != 1 {
-			t.Fatalf("overflow beyond default limit = %d", got)
-		}
+func TestUnbudgetedFamilyIsUnbounded(t *testing.T) {
+	r := newRegistry(t, promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{resultLabel}})
+	dispositions(t, r)
+	for i := range 20_000 {
+		r.MustCounter(requests, strconv.Itoa(i))
 	}
-	unlimited := newRegistry(t, -1, def)
-	for i := range 10_001 {
-		unlimited.MustCounter(requests, strconv.Itoa(i))
-	}
-	if got := unlimited.Overflow(); got != 0 {
-		t.Fatalf("overflow with unlimited registry = %d", got)
-	}
-	unlimited.SetMax(0)
-	unlimited.MustCounter(requests, "new")
-	if got := unlimited.Overflow(); got != 1 {
-		t.Fatalf("overflow after restoring default limit = %d", got)
+	if got := text(t, r); strings.Contains(got, `"_other"`) || strings.Contains(got, "family=") {
+		t.Errorf("unbudgeted family was bounded or counted")
 	}
 }
 
@@ -224,30 +205,30 @@ func TestCollectionErrors(t *testing.T) {
 		{errFixture, func(promtable.Emit) error { return errFixture }, "callback", 1},
 		{promtable.ErrUnknownMetric, func(e promtable.Emit) error { return e("missing", 0) }, "unknown", 1},
 		{promtable.ErrWrongKind, func(e promtable.Emit) error { return e(duration, 0) }, "wrong kind", 1},
-		{promtable.ErrWrongKind, func(e promtable.Emit) error { return e(rejections, 0) }, "overflow counter", 1},
+		{promtable.ErrWrongKind, func(e promtable.Emit) error { return e(aggregated, 0) }, "disposition counter", 2},
 		{promtable.ErrInvalidLabels, func(e promtable.Emit) error { return e(remaining, 0) }, "bad labels", 1},
 		{promtable.ErrInvalidValue, func(e promtable.Emit) error { return e(requests, -1, "other") }, "negative counter", 1},
 		{promtable.ErrInvalidValue, func(e promtable.Emit) error { return e(requests, math.NaN(), "other") }, "nonfinite counter", 1},
-		{promtable.ErrDuplicateSample, func(e promtable.Emit) error { return e(requests, 0, "stored") }, "duplicate stored at limit", 1},
+		{promtable.ErrDuplicateSample, func(e promtable.Emit) error { return e(requests, 0, "stored") }, "duplicate stored at limit", 2},
 		{
 			promtable.ErrDuplicateSample, func(e promtable.Emit) error { _ = e(remaining, 0, "lease"); return nil },
 			"ignored duplicate across collectors", 3,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			r := newRegistry(t, test.limit,
-				promtable.Def{Name: remaining, Kind: promtable.KindGauge, Labels: []string{leaseLabel}},
-				promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{"origin"}},
+			r := newRegistry(t,
+				promtable.Def{Name: remaining, Kind: promtable.KindGauge, Labels: []string{leaseLabel}, Budget: test.limit},
+				promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{"origin"}, Budget: test.limit},
 				promtable.Def{Name: duration, Kind: promtable.KindHistogram},
 			)
-			checkError(t, r.RegisterOverflowCounter(rejections, ""), nil)
+			dispositions(t, r)
 			counter(t, r, "stored").Inc()
 			checkError(t, r.Collect(func(e promtable.Emit) error { return e(remaining, 1, "lease") }), nil)
 			checkError(t, r.Collect(test.run), nil)
 			var b strings.Builder
 			checkError(t, r.WriteText(&b), test.want)
-			if b.Len() != 0 || r.Overflow() != 0 {
-				t.Errorf("failed scrape wrote %q, overflow %d", b.String(), r.Overflow())
+			if b.Len() != 0 {
+				t.Errorf("failed scrape wrote %q", b.String())
 			}
 		})
 	}
@@ -258,7 +239,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, errFixture }
 
 func TestOutputErrors(t *testing.T) {
-	r := newRegistry(t, 0, promtable.Def{Name: remaining, Kind: promtable.KindGauge})
+	r := newRegistry(t, promtable.Def{Name: remaining, Kind: promtable.KindGauge})
 	checkError(t, r.WriteText(failingWriter{}), errFixture)
 	checkError(t, r.Collect(func(promtable.Emit) error { return errFixture }), nil)
 	w := httptest.NewRecorder()
@@ -269,7 +250,7 @@ func TestOutputErrors(t *testing.T) {
 }
 
 func TestCollectorCanUpdateRegistry(t *testing.T) {
-	r := newRegistry(t, 0, promtable.Def{Name: "tasks_total", Kind: promtable.KindCounter, Labels: []string{"state"}})
+	r := newRegistry(t, promtable.Def{Name: "tasks_total", Kind: promtable.KindCounter, Labels: []string{"state"}})
 	checkError(t, r.Collect(func(e promtable.Emit) error {
 		c, err := r.Counter("tasks_total", "started")
 		if err != nil {

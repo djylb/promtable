@@ -10,7 +10,7 @@ import (
 )
 
 func TestDeleteWithInFlightScrape(t *testing.T) {
-	r := newRegistry(t, 3,
+	r := newRegistry(t,
 		promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{resultLabel}},
 		promtable.Def{Name: inFlight, Kind: promtable.KindGauge},
 		promtable.Def{Name: duration, Kind: promtable.KindHistogram},
@@ -82,18 +82,18 @@ func TestDeleteWithInFlightScrape(t *testing.T) {
 			t.Errorf("missing %q after deletion\n%s", want, after)
 		}
 	}
-	if strings.Contains(after, `result="ok"`) || r.Overflow() != 0 || r.Dropped() != 1 {
-		t.Errorf("overflow=%d dropped=%d, scrape\n%s", r.Overflow(), r.Dropped(), after)
+	if strings.Contains(after, `result="ok"`) || r.HistogramDropped() != 1 {
+		t.Errorf("histogram dropped=%d, scrape\n%s", r.HistogramDropped(), after)
 	}
 }
 
 func TestDeleteOverflowAndValidateLabels(t *testing.T) {
-	r := newRegistry(t, 1, promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{resultLabel}})
-	checkError(t, r.RegisterOverflowCounter(rejections, ""), nil)
+	r := newRegistry(t, promtable.Def{Name: requests, Kind: promtable.KindCounter, Labels: []string{resultLabel}, Budget: 2})
+	dispositions(t, r)
 	r.MustCounter(requests, "ok").Inc()
 	overflow := r.MustCounter(requests, "over")
 	overflow.Inc()
-	for _, name := range []string{"unknown", rejections, requests} {
+	for _, name := range []string{"unknown", aggregated, requests} {
 		if r.Delete(name) {
 			t.Errorf("deleted %q with no labels", name)
 		}
@@ -112,7 +112,7 @@ func TestDeleteOverflowAndValidateLabels(t *testing.T) {
 }
 
 func TestConcurrentDeleteAndUpdates(t *testing.T) {
-	r := newRegistry(t, 1, promtable.Def{Name: inFlight, Kind: promtable.KindGauge})
+	r := newRegistry(t, promtable.Def{Name: inFlight, Kind: promtable.KindGauge})
 	old := r.MustGauge(inFlight)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -142,7 +142,7 @@ func TestConcurrentDeleteAndUpdates(t *testing.T) {
 	close(start)
 	wg.Wait()
 	old.Set(50)
-	if got := text(t, r); !strings.Contains(got, "in_flight 1\n") || r.Overflow() != 0 {
-		t.Errorf("overflow=%d, scrape\n%s", r.Overflow(), got)
+	if got := text(t, r); !strings.Contains(got, "in_flight 1\n") {
+		t.Errorf("scrape\n%s", got)
 	}
 }

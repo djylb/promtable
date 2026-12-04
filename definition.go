@@ -39,23 +39,32 @@ func (k Kind) String() string {
 // Def declares a metric family. Labels names its labels in argument order.
 // Buckets is for histograms and holds finite, strictly increasing upper
 // bounds. Every histogram has an implicit +Inf bucket.
+//
+// Budget, when positive, bounds a labeled family: its stored series and the
+// samples collectors emit in one scrape share it as n-1 labeled series plus
+// the family's one shared overflow series, which collectors cannot use (see
+// Registry.SetBudgets). Zero leaves the family unbounded.
 type Def struct {
 	Name    string
 	Help    string
 	Kind    Kind
 	Labels  []string
 	Buckets []float64
+	Budget  int64
 }
 
 var (
 	// ErrInvalidDefinition indicates an invalid name, type, help, label name, or bucket bound.
 	ErrInvalidDefinition = errors.New("promtable: invalid definition")
-	// ErrDuplicateMetric indicates a name collision or a second overflow counter.
+	// ErrDuplicateMetric indicates a name collision or a second pair of disposition counters.
 	ErrDuplicateMetric = errors.New("promtable: duplicate metric")
 	// ErrUnknownMetric indicates a name that has no registered definition.
 	ErrUnknownMetric = errors.New("promtable: unknown metric")
 	// ErrWrongKind indicates that a metric cannot be used in the requested way.
 	ErrWrongKind = errors.New("promtable: wrong metric kind")
+	// ErrInvalidBudget indicates a budget that is not a positive number or
+	// names a family that has no budget.
+	ErrInvalidBudget = errors.New("promtable: invalid budget")
 	// ErrInvalidLabels indicates a bad label count, invalid UTF-8, or the reserved overflow tuple.
 	ErrInvalidLabels = errors.New("promtable: invalid labels")
 	// ErrInvalidValue indicates an invalid counter sample emitted by a collector.
@@ -83,6 +92,9 @@ func (d Def) validate() error {
 	}
 	if !utf8.ValidString(d.Help) {
 		return fmt.Errorf("%w: %q help is not UTF-8", ErrInvalidDefinition, d.Name)
+	}
+	if d.Budget < 0 || (d.Budget > 0 && len(d.Labels) == 0) {
+		return fmt.Errorf("%w: %q needs labels and a positive budget", ErrInvalidBudget, d.Name)
 	}
 	switch d.Kind {
 	case KindCounter, KindGauge:

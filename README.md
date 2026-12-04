@@ -28,7 +28,7 @@ func handler(now func() time.Time, expires time.Time) (http.Handler, error) {
     const active = "requests_in_flight"
     const remaining = "lease_remaining_seconds"
 
-    r, err := promtable.New(promtable.Options{},
+    r, err := promtable.New(
         promtable.Def{
             Name: requests, Help: "Requests served.", Kind: promtable.KindCounter,
             Labels: []string{"result"},
@@ -43,7 +43,9 @@ func handler(now func() time.Time, expires time.Time) (http.Handler, error) {
     if err != nil {
         return nil, err
     }
-    if err := r.RegisterOverflowCounter("series_overflow_total", "New series requests over the limit."); err != nil {
+    if err := r.RegisterDispositionCounters(
+        "series_aggregated_total", "Series redirected to _other.",
+        "series_dropped_total", "Series or samples over budget."); err != nil {
         return nil, err
     }
     if err := r.Collect(func(emit promtable.Emit) error {
@@ -74,7 +76,7 @@ for the lifetime of the registry. Stored handles keep their own series alive.
 
 ## Definitions and samples
 
-- A zero `Registry` is an empty table with the default series limit. Registry
+- A zero `Registry` is an empty table. Registry
   methods require a non-nil receiver. Add definitions with `Register` or pass
   them to `New` in exposition order. A failed registration leaves the table
   intact. The registry copies definition slices.
@@ -89,7 +91,7 @@ for the lifetime of the registry. Stored handles keep their own series alive.
   `Add` with `float64` values. `Histogram.Observe` records finite observations
   and returns no result. Histograms produce cumulative buckets, including
   `+Inf`, plus sum and count. Non-finite observations on active histograms are
-  discarded and counted by `Registry.Dropped()`.
+  discarded and counted by `Registry.HistogramDropped()`.
 - A collector emits gauges or finite, nonnegative cumulative counters. Gauges
   can represent `NaN` and infinities. Each series may appear once in a scrape.
   Call the emitter serially inside its callback. Different scrapes may run the
@@ -110,26 +112,36 @@ for the lifetime of the registry. Stored handles keep their own series alive.
 - Use `Definitions` for a copy of the table or `Markdown` for a rendered
   reference. Both follow registration order and leave collectors idle.
 
-## Series limit
+## Series budgets
 
-A positive `Options.Limit` is shared by stored series and samples accepted from
-collectors in each scrape. A new stored series beyond the limit uses one
-shared overflow series per family, with every label set to `_other`. The
-all-`_other` tuple is reserved for lookups and collectors. Pass that tuple
-to `Delete` to remove a labeled family's shared overflow series. An unlabeled
-stored family has only one possible series. Overflow series can exceed the
-limit and occupy slots in subsequent scrapes and lookups.
+`Def.Budget` bounds a labeled family. Its stored series and the samples
+collectors emit in one scrape share one count of `n-1` labeled series; the
+`n`th slot is the family's shared overflow series, whose labels are all
+`_other`, used by stored lookups only. A family without a budget is unbounded. A lookup of a new
+label tuple beyond that is redirected to the overflow series, which is always
+available. The all-`_other` tuple is reserved for lookups and collectors; pass
+it to `Delete` to remove the overflow series.
 
-Collectors drop samples beyond the available slots. `Overflow` counts new
-series requests that hit the limit. A stored lookup counts when its requested
-label tuple is absent and redirected to overflow, including repeated attempts
-to obtain that tuple. A collector sample dropped by the limit counts in each
-successful collection. Existing series lookups and handle updates leave the
-count unchanged. Use `RegisterOverflowCounter` to publish the count under a
-name of your choice.
+`SetBudgets` replaces the budgets by family name, atomically; a family left
+out returns to its declared `Def.Budget`. A family over its new budget keeps
+its first labeled series in label order and retires the others. Each update
+through a handle to a retired series is discarded and counted as dropped; after
+an explicit `Delete` it is discarded without counting.
 
-A zero limit uses the default of 10,000 series. A negative limit disables the
-limit. `SetMax` uses the same rules and preserves existing series and handles.
+`RegisterDispositionCounters` publishes what the budgets did, labeled by family
+name for every family with a `Budget`:
+
+- the aggregated counter counts each lookup of an absent label tuple that was
+  redirected to the overflow series, including repeated attempts.
+  `Stale` on a Counter, Gauge or Histogram handle tells such a handle, or one
+  whose series was retired or deleted, so a caller that caches handles looks it
+  up again. Existing-series lookups and handle updates do not count.
+- the dropped counter counts collector samples omitted by the budget, one per
+  sample in each successful scrape (a failed scrape counts nothing), series retired by `SetBudgets`, one
+  per series, and updates through handles to retired series, one per update.
+
+The two counters tell merged observations from lost ones. They are exempt from
+budgets.
 
 ## Exposition format and extensions
 

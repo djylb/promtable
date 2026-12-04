@@ -17,7 +17,7 @@ func Example() {
 	now := time.Unix(1000, 0)
 	expires := now.Add(90 * time.Second)
 
-	r, err := promtable.New(promtable.Options{},
+	r, err := promtable.New(
 		promtable.Def{
 			Name: "requests_total", Help: "Requests served.", Kind: promtable.KindCounter,
 			Labels: []string{"result"},
@@ -64,7 +64,7 @@ func Example() {
 // A registry is an http.Handler. Mount it on a mux and test it with
 // httptest.
 func ExampleRegistry_ServeHTTP() {
-	r, err := promtable.New(promtable.Options{},
+	r, err := promtable.New(
 		promtable.Def{
 			Name: "request_duration_seconds", Help: "Request latency.", Kind: promtable.KindHistogram,
 			Buckets: []float64{0.1, 1},
@@ -98,7 +98,7 @@ func ExampleRegistry_ServeHTTP() {
 
 // The same table renders a Markdown reference.
 func ExampleRegistry_Markdown() {
-	r, err := promtable.New(promtable.Options{},
+	r, err := promtable.New(
 		promtable.Def{Name: "requests_total", Help: "Requests served.", Kind: promtable.KindCounter, Labels: []string{"result"}},
 	)
 	if err != nil {
