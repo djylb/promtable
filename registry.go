@@ -22,14 +22,14 @@ type family struct {
 
 type series struct {
 	histogram *distribution
+	retired   *atomic.Uint64 // set when a smaller budget retired the series: updates count as dropped
 	labels    []string
 	mu        sync.Mutex // guards the values and deletion
 	counter   uint64
 	gauge     float64
 	deleted   bool
-	retired   *atomic.Uint64 // set when a smaller budget retired the series: updates count as dropped
-	other     bool           // the family's shared overflow series
-	stale     atomic.Bool    // overflow, retired or deleted: look the series up again
+	other     bool        // the family's shared overflow series
+	stale     atomic.Bool // overflow, retired or deleted: look the series up again
 }
 
 // Registry holds metric definitions, recorded series, and scrape-time
